@@ -44,8 +44,15 @@ namespace Core.ObjectMap
 		internal static readonly Dictionary<Transform, IObjectProperties> OriginalProperties =
 			new Dictionary<Transform, IObjectProperties>();
 
+		// Light/state data captured in OnSceneLoad, before map objects have been built.
+		// Applied once the async map-processing coroutine has populated MapObjects.
+		internal static PluginData PendingSceneData;
+		private static ObjectMap _instance;
+		private static bool _watchRunning;
+
 		private void Awake()
 		{
+			_instance = this;
 			Logger = base.Logger;
 
 			_objectLimit = Config.Bind("General", "Object Limit", 3000,
@@ -115,6 +122,36 @@ namespace Core.ObjectMap
 #if DEBUG
 			Logger.LogDebug($"Map changed, processed map objects in {watch.Elapsed}");
 #endif
+			ObjectMapController.ApplyPendingSceneData();
+		}
+
+		// Bounded fallback for scene loads that do not rebuild the map (same map kept),
+		// where onChangeMap never fires. Polls a limited number of frames, self-stops as
+		// soon as targets are ready or data is consumed, and never runs continuously.
+		internal static void StartPendingWatch()
+		{
+			if (_instance == null || _watchRunning) return;
+			_watchRunning = true;
+			_instance.StartCoroutine(PendingWatchRoutine());
+		}
+
+		private static IEnumerator PendingWatchRoutine()
+		{
+			const int maxFrames = 240;
+			var consumed = false;
+			for (var i = 0; i < maxFrames; i++)
+			{
+				yield return new WaitForEndOfFrame();
+				if (PendingSceneData == null) { consumed = true; break; }
+				if (ObjectMapController.PendingTargetsReady())
+				{
+					ObjectMapController.ApplyPendingSceneData();
+					consumed = true;
+					break;
+				}
+			}
+			if (!consumed) PendingSceneData = null; // drop stale data on timeout
+			_watchRunning = false;
 		}
 
 		private IEnumerator SetupObjectsInWorkplace(GameObject[] mapRootObjects)

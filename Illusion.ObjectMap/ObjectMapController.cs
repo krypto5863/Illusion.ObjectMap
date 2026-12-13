@@ -19,7 +19,44 @@ namespace Core.ObjectMap
 #endif
 			var data = GetExtendedData();
 
+			// ObjectMap rebuilds map objects in an async coroutine started by onChangeMap,
+			// which finishes several frames AFTER OnSceneLoad. Applying here immediately
+			// meant every lookup failed while MapObjects was still empty/stale and the
+			// saved light settings were silently lost. Cache only; apply when ready.
+			ObjectMap.PendingSceneData = data;
+			if (data != null) ObjectMap.StartPendingWatch();
+		}
+
+		// Called by ObjectMap once the map-object coroutine has finished populating MapObjects.
+		internal static void ApplyPendingSceneData()
+		{
+			var data = ObjectMap.PendingSceneData;
 			if (data == null) return;
+			ObjectMap.PendingSceneData = null;
+			ApplySceneData(data);
+		}
+
+		// True when every saved object can be resolved right now (used by the bounded watcher).
+		internal static bool PendingTargetsReady()
+		{
+			var data = ObjectMap.PendingSceneData;
+			if (data == null || data.data == null) return true;
+
+			object raw;
+			if (!data.data.TryGetValue("LightChanges", out raw) || raw == null) return true;
+
+			var changes = MessagePackSerializer.Deserialize<List<ObjectLight>>((byte[])raw);
+			foreach (var change in changes)
+			{
+				ObjectCtrlInfo info;
+				if (!TryGetObjectInfo(change.Id, out info)) return false;
+			}
+			return true;
+		}
+
+		private static void ApplySceneData(PluginData data)
+		{
+			if (data == null || data.data == null) return;
 
 			if (data.data.TryGetValue("ObjectStates", out var states))
 			{
